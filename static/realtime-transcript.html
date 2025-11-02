@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Call Transcription - VoiceERP</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            overflow: hidden;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px;
+            text-align: center;
+        }
+        .status {
+            padding: 15px;
+            text-align: center;
+            font-weight: bold;
+        }
+        .status.connected { background-color: #d4edda; color: #155724; }
+        .status.disconnected { background-color: #f8d7da; color: #721c24; }
+        .status.connecting { background-color: #fff3cd; color: #856404; }
+        
+        .transcript-container {
+            height: 500px;
+            overflow-y: auto;
+            padding: 20px;
+            border-bottom: 1px solid #eee;
+        }
+        .transcript-item {
+            margin-bottom: 15px;
+            padding: 10px;
+            border-radius: 8px;
+            border-left: 4px solid #667eea;
+            background-color: #f8f9ff;
+        }
+        .transcript-item.interim {
+            opacity: 0.7;
+            border-left-color: #ffc107;
+            background-color: #fff8e1;
+        }
+        .transcript-meta {
+            font-size: 12px;
+            color: #666;
+            margin-bottom: 5px;
+        }
+        .transcript-text {
+            font-size: 16px;
+            line-height: 1.4;
+        }
+        .confidence {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: bold;
+            margin-left: 10px;
+        }
+        .confidence.high { background-color: #d4edda; color: #155724; }
+        .confidence.medium { background-color: #fff3cd; color: #856404; }
+        .confidence.low { background-color: #f8d7da; color: #721c24; }
+        
+        .controls {
+            padding: 20px;
+            background-color: #f8f9fa;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        .btn-primary { background-color: #667eea; color: white; }
+        .btn-secondary { background-color: #6c757d; color: white; }
+        .btn-danger { background-color: #dc3545; color: white; }
+        
+        input[type="text"] {
+            flex: 1;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+        
+        .stats {
+            display: flex;
+            gap: 20px;
+            font-size: 14px;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🎙️ Real-Time Call Transcription</h1>
+            <p>Live speech-to-text conversion for VoiceERP calls</p>
+        </div>
+        
+        <div id="status" class="status disconnected">
+            Disconnected - Enter WebSocket URL to connect
+        </div>
+        
+        <div class="controls">
+            <input type="text" id="wsUrl" placeholder="wss://speech.voiceerp.com/transcribe/google"
+                   value="wss://speech.voiceerp.com/transcribe/google">
+            <button class="btn btn-primary" onclick="connect()">Connect</button>
+            <button class="btn btn-danger" onclick="disconnect()">Disconnect</button>
+            <button class="btn btn-secondary" onclick="clearTranscripts()">Clear</button>
+        </div>
+        
+        <div class="stats">
+            <span>Total Segments: <strong id="totalSegments">0</strong></span>
+            <span>Final Segments: <strong id="finalSegments">0</strong></span>
+            <span>Avg Confidence: <strong id="avgConfidence">0%</strong></span>
+            <span>Language: <strong id="language">bn-BD</strong></span>
+        </div>
+        
+        <div id="transcriptContainer" class="transcript-container">
+            <div style="text-align: center; color: #666; padding: 50px;">
+                Connect to WebSocket to start receiving transcripts...
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let transcripts = [];
+        let totalSegments = 0;
+        let finalSegments = 0;
+        let confidenceSum = 0;
+
+        function updateStatus(message, className) {
+            const statusEl = document.getElementById('status');
+            statusEl.textContent = message;
+            statusEl.className = `status ${className}`;
+        }
+
+        function updateStats() {
+            document.getElementById('totalSegments').textContent = totalSegments;
+            document.getElementById('finalSegments').textContent = finalSegments;
+            const avgConf = totalSegments > 0 ? (confidenceSum / totalSegments * 100).toFixed(1) : 0;
+            document.getElementById('avgConfidence').textContent = avgConf + '%';
+        }
+
+        function getConfidenceClass(confidence) {
+            if (confidence >= 0.8) return 'high';
+            if (confidence >= 0.6) return 'medium';
+            return 'low';
+        }
+
+        function addTranscript(data) {
+            const container = document.getElementById('transcriptContainer');
+            const item = document.createElement('div');
+            item.className = `transcript-item ${data.is_final ? '' : 'interim'}`;
+            
+            const timestamp = new Date().toLocaleTimeString();
+            const confidencePercent = (data.confidence * 100).toFixed(1);
+            const confidenceClass = getConfidenceClass(data.confidence);
+            
+            item.innerHTML = `
+                <div class="transcript-meta">
+                    ${timestamp} • ${data.language_code || 'bn-BD'}
+                    <span class="confidence ${confidenceClass}">${confidencePercent}%</span>
+                    ${data.is_final ? '✓ Final' : '⏳ Interim'}
+                </div>
+                <div class="transcript-text">${data.transcript}</div>
+            `;
+            
+            // Insert at the top
+            if (container.firstChild && container.firstChild.style) {
+                container.insertBefore(item, container.firstChild);
+            } else {
+                container.innerHTML = '';
+                container.appendChild(item);
+            }
+            
+            // Update statistics
+            totalSegments++;
+            if (data.is_final) finalSegments++;
+            confidenceSum += data.confidence || 0;
+            updateStats();
+            
+            // Update language
+            if (data.language_code) {
+                document.getElementById('language').textContent = data.language_code;
+            }
+        }
+
+        function connect() {
+            const url = document.getElementById('wsUrl').value;
+            if (!url) {
+                alert('Please enter WebSocket URL');
+                return;
+            }
+
+            updateStatus('Connecting...', 'connecting');
+            
+            ws = new WebSocket(url);
+            
+            ws.onopen = function() {
+                updateStatus('Connected - Listening for transcripts', 'connected');
+                
+                // Send initial configuration
+                ws.send(JSON.stringify({
+                    type: 'start',
+                    encoding: 'LINEAR16',
+                    sampleRateHz: 8000,
+                    language: 'bn-BD',
+                    interimResults: true
+                }));
+            };
+            
+            ws.onmessage = function(event) {
+                try {
+                    const data = JSON.parse(event.data);
+                    if (data.transcript) {
+                        addTranscript(data);
+                    } else if (data.error) {
+                        console.error('STT Error:', data.error);
+                        updateStatus(`Error: ${data.error}`, 'disconnected');
+                    }
+                } catch (e) {
+                    console.error('Failed to parse message:', e);
+                }
+            };
+            
+            ws.onerror = function(error) {
+                console.error('WebSocket error:', error);
+                updateStatus('Connection error', 'disconnected');
+            };
+            
+            ws.onclose = function() {
+                updateStatus('Disconnected', 'disconnected');
+                ws = null;
+            };
+        }
+
+        function disconnect() {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+            updateStatus('Disconnected', 'disconnected');
+        }
+
+        function clearTranscripts() {
+            document.getElementById('transcriptContainer').innerHTML = `
+                <div style="text-align: center; color: #666; padding: 50px;">
+                    Transcripts cleared. Connect to WebSocket to start receiving new transcripts...
+                </div>
+            `;
+            totalSegments = 0;
+            finalSegments = 0;
+            confidenceSum = 0;
+            updateStats();
+        }
+
+        // Auto-connect on page load if URL is provided
+        window.onload = function() {
+            const urlInput = document.getElementById('wsUrl');
+            if (urlInput.value) {
+                // Uncomment to auto-connect
+                // connect();
+            }
+        };
+    </script>
+</body>
+</html>

@@ -11,7 +11,10 @@
   "license": "MIT",
   "dependencies": {
     "@jambonz/node-client": "^0.3.52",
+    "axios": "^1.12.2",
+    "bull": "^4.12.2",
     "express": "^4.18.2",
+    "mysql2": "^3.6.0",
     "pino": "^8.15.0"
   },
   "devDependencies": {
